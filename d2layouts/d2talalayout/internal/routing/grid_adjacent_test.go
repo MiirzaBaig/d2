@@ -50,7 +50,7 @@ func TestGridAdjacentPaths(t *testing.T) {
 }
 
 func TestGridAdjacentFallback(t *testing.T) {
-	for _, problem := range []string{"partial", "touch", "overlap", "span", "same slot", "skip", "diagonal", "small gap", "caption", "locked", "loop", "budget"} {
+	for _, problem := range []string{"partial", "touch", "overlap", "span", "same slot", "skip", "diagonal", "small gap", "caption", "locked", "fixed", "wide marker", "thick border", "loop", "budget"} {
 		t.Run(problem, func(t *testing.T) {
 			g := adjacentCells()
 			a, b, c := g.Nodes[1], g.Nodes[0], g.Nodes[2]
@@ -83,6 +83,14 @@ func TestGridAdjacentFallback(t *testing.T) {
 				a.Label = &layoutgraph.Label{Text: "outside", Position: label.OutsideTopCenter}
 			case "locked":
 				edges[2].Label.FixPosition()
+			case "fixed":
+				edges[1].KeepExplicit = true
+			case "wide marker":
+				edges[1].Style.StrokeWidth = &layoutgraph.StyleScalar{Value: "10"}
+			case "thick border":
+				// Enough room for a marker before the borders are painted.
+				c.TopLeft.Y = 71
+				c.GridBorder = 7.5
 			case "loop":
 				edges = append(edges, g.Connect(c, c))
 			case "budget":
@@ -160,5 +168,38 @@ func TestGridDuplicateOrder(t *testing.T) {
 		if inner.Points[0].X != 164 || last.Points[0].X != 64 || last.Points[0].Y != 32 || first.Points[0].Y != 12 {
 			t.Fatalf("%d edges: changed direction or wrong lane", size)
 		}
+	}
+}
+
+func TestAdjacentFittedPair(t *testing.T) {
+	g := layoutgraph.NewGraph()
+	a, b := layoutgraph.NewNode(1, 60, 60), layoutgraph.NewNode(2, 60, 60)
+	a.TopLeft, b.TopLeft = geo.NewPoint(14, 0), geo.NewPoint(0, 160)
+	a.GridCell, b.GridCell = true, true
+	g.AddNewNodeToContainer(nil, b)
+	g.AddNewNodeToContainer(nil, a)
+	for _, e := range (layoutgraph.Edges{g.Connect(a, b), g.Connect(b, a), g.Connect(a, b)}) {
+		e.TargetArrowhead = layoutgraph.TriangleArrowhead
+		e.Label = &layoutgraph.Label{Text: "send events", Width: 80, Height: 16}
+	}
+
+	// Staggered cells with wide captions need an outside turn. Route
+	// them together without allocating a visibility graph.
+	if err := routeEdgesWithBudgets(t.Context(), g, g.Edges, ovgBuildLimits{}, maxRouteStageWorkUnits); err != nil {
+		t.Fatal(err)
+	}
+	turns := 0
+	for _, e := range g.Edges {
+		if len(e.Points) == 4 {
+			turns++
+		} else if len(e.Points) != 2 {
+			t.Fatalf("unexpected path: %v", e.Points)
+		}
+		if e.Label.Position == label.Unset {
+			t.Fatal("missing caption")
+		}
+	}
+	if turns != 1 {
+		t.Errorf("got %d outside turns, want one", turns)
 	}
 }

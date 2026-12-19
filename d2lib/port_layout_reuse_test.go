@@ -35,7 +35,7 @@ func compilePortReplay(t *testing.T, input, engine string, reuse bool) (*d2targe
 func TestPortLayoutReuse(t *testing.T) {
 	const input = `direction: right
 svc: {
-  in.shape: port {marker: tab}
+  in.shape: port {icon: tab}
   out.shape: port
   worker.style.fill: red
   in -> worker -> out
@@ -46,7 +46,7 @@ scenarios: {
   recolor: {svc.in.style.fill: orange}
   move: {svc.in.shape.side: top}
   rename: {svc.in.label: a much longer caption}
-  marker: {svc.in.shape.marker: square}
+  marker: {svc.in.shape.icon: square}
   width: {svc.worker.width: 320}
   stroke: {(client -> svc.in)[0].style.stroke-width: 8}
 }
@@ -79,7 +79,7 @@ func TestPortLayoutReuseSamples(t *testing.T) {
 	const input = `vars: {alpha: 1; d2-config: {animate-interval: 200ms; animate-duration: 64ms}}
 direction: right
 svc: {
-  in.shape: port {marker: tab}
+  in.shape: port {icon: tab}
   in.style.opacity: ${alpha}
   db.query.shape: port
   in -> db.query
@@ -113,8 +113,8 @@ steps: {
 // tab or box must also invalidate the placement of every affected wire.
 func TestPortLayoutReuseEndpointLabels(t *testing.T) {
 	const input = `direction: right
-source.out.shape: port {marker: tab}
-sink.in.shape: port {marker: tab}
+source.out.shape: port {icon: tab}
+sink.in.shape: port {icon: tab}
 source.out -> sink.in: {source-arrowhead.label: GET}
 steps: {
   send: {(source.out -> sink.in)[0]: {source-arrowhead: null; target-arrowhead.label: GET}}
