@@ -299,7 +299,24 @@ Browser executable that watch opens. Setting to 0 opens no browser
 .Ns .
 .It Fl l , -layout Ar engine
 Select the layout engine. TALA is the only built-in engine.
-Use TALA with
+The flag selects the engine for the entire document.
+In the source, use
+.Li layout
+on the board or inside a container to arrange its children.
+The default is
+.Li auto .
+Use
+.Li "layout: grid"
+for rows and columns or
+.Li "layout: sequence"
+for ordered messages.
+The modes
+.Li hierarchical ,
+.Li orthogonal
+and
+.Li cycle
+are TALA placement modes.
+Use
 .Li "layout: cycle"
 to arrange children clockwise on the board or in a container.
 Set
@@ -308,13 +325,13 @@ to put the child named hub in the middle.
 Use
 .Li "layout.start: left"
 to keep the first peer on the left.
-.It Fl -tala-seeds Ar seeds
-Comma-separated integer seeds for TALA layout search.
-The default is 1,2,3.
-Diagram settings in
-.Li vars.d2-config.data.tala-seeds
-take precedence over this flag and
-.Ev D2_TALA_SEEDS .
+.It Fl -tala-seeds Ar list
+Give TALA a comma-separated list of starting seeds, for example
+.Li "7,11" .
+TALA keeps the best completed layout.
+The diagram setting
+.Li "vars.d2-config.data.tala-seeds: [7; 11]"
+takes precedence over this flag.
 .It Fl b , -bundle Ar true
 Bundle all assets and layers into the output svg
 .Ns .

@@ -166,3 +166,78 @@ func TestGridLabelIndexShuffled(t *testing.T) {
 		}
 	}
 }
+
+// A wide marker can reach the caption's search window even if its
+// centerline is outside the window. Include it in both placement paths.
+func TestGridLabelMarkerIndex(t *testing.T) {
+	g := layoutgraph.NewGraph()
+	a, b := layoutgraph.NewNode(1, 40, 40), layoutgraph.NewNode(2, 40, 40)
+	a.GridCell, b.GridCell = true, true
+	a.TopLeft, b.TopLeft = geo.NewPoint(-40, -20), geo.NewPoint(120, -20)
+	g.AddNodeUnchecked(a)
+	g.AddNodeUnchecked(b)
+	owner := g.Connect(a, b)
+	owner.Points = []*geo.Point{geo.NewPoint(0, 0), geo.NewPoint(120, 0)}
+	owner.Label = &layoutgraph.Label{Width: 46, Height: 12}
+	owner.TargetArrowhead = layoutgraph.TriangleArrowhead
+	// The search window ends at y=32. Only the marker reaches inside.
+	for i := range 4 * labelBlockSize {
+		e := g.Connect(a, b)
+		y := float64(40 + 300*i)
+		e.Points = []*geo.Point{geo.NewPoint(0, y), geo.NewPoint(88, y)}
+		e.Style.StrokeWidth = &layoutgraph.StyleScalar{Value: "12"}
+		e.TargetArrowhead = layoutgraph.TriangleArrowhead
+	}
+	guard, err := newLabelPlacementWorkGuard(t.Context(), "grid", maxLabelPlacementWorkUnits)
+	if err != nil {
+		t.Fatal(err)
+	}
+	index, err := newGridLabelIndex(g, nil, guard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	all := edgeLabelObstacles{edges: g.Edges, nodes: g.Nodes}
+	if err := all.excludeOwner(owner, guard); err != nil {
+		t.Fatal(err)
+	}
+	for _, idx := range []*gridLabelIndex{nil, index} {
+		_, near, err := all.nearRoute(owner, idx, guard)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(near.markers) != 2 || !slices.Equal(near.markers, all.markers[:2]) || !slices.Equal(near.otherEdges, g.Edges[1:2]) {
+			t.Fatalf("missing or extraneous markers: %v", near.markers)
+		}
+	}
+}
+
+func TestGridCaptionLaneClearance(t *testing.T) {
+	g := layoutgraph.NewGraph()
+	a, b := g.AddNode(layoutgraph.NewNode(1, 80, 80)), g.AddNode(layoutgraph.NewNode(2, 80, 80))
+	e, other := g.Connect(a, b), g.Connect(b, a)
+	e.Points = []*geo.Point{geo.NewPoint(80, 40), geo.NewPoint(200, 40), geo.NewPoint(200, 170)}
+	guard, err := newLabelPlacementWorkGuard(t.Context(), "detour", maxLabelPlacementWorkUnits)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		a, b  geo.Point
+		clear bool
+	}{
+		{geo.Point{X: 180, Y: 40}, geo.Point{X: 110, Y: 40}, false},
+		{geo.Point{X: 130, Y: 55}, geo.Point{X: 210, Y: 55}, false},
+		{geo.Point{X: 130, Y: 56}, geo.Point{X: 210, Y: 56}, true},
+		{geo.Point{X: 190, Y: 110}, geo.Point{X: 190, Y: 60}, false},
+		{geo.Point{X: 200, Y: 180}, geo.Point{X: 200, Y: 270}, true},
+		{geo.Point{X: 150, Y: 10}, geo.Point{X: 150, Y: 80}, true},
+	} {
+		other.Points = []*geo.Point{&tc.a, &tc.b}
+		if ok, err := guard.freeGridLane(g, e); err != nil || ok != tc.clear {
+			t.Errorf("lane beside %v to %v: clear=%t, err=%v", tc.a, tc.b, ok, err)
+		}
+	}
+	guard.limit = guard.used
+	if ok, err := guard.freeGridLane(g, e); ok || err == nil {
+		t.Error("accepted an unchecked detour")
+	}
+}

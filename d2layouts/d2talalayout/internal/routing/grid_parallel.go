@@ -4,6 +4,7 @@ import (
 	"math"
 
 	"github.com/d2lang/d2/d2layouts/d2talalayout/internal/layoutgraph"
+	"github.com/d2lang/d2/internal/d2layouts/gridspacing"
 	"github.com/d2lang/d2/lib/geo"
 	"github.com/d2lang/d2/lib/label"
 	"github.com/d2lang/d2/lib/shape"
@@ -14,14 +15,14 @@ const parallelInset = 12
 const maxParallelGridLinks = 6
 
 // Use the same lane order on either side of the visibility-graph cutoff.
-func gridLane(first, last float64, horizontal bool, i, count int) float64 {
+func gridLane(first, last float64, horizontal bool, i, count int, pitch float64) float64 {
 	if count == 1 {
 		return (first + last) / 2
 	}
 	span := last - first
 	inset := span / (2 * float64(count))
 	if !horizontal && count >= 3 {
-		inset = min(parallelInset, inset)
+		inset = min(max(parallelInset, pitch/2), inset)
 	}
 	return first + inset + float64(i)*(span-2*inset)/float64(count-1)
 }
@@ -29,19 +30,41 @@ func gridLane(first, last float64, horizontal bool, i, count int) float64 {
 // Route requests and responses as a set. Independently balancing them
 // can put both arrows on the same port or leave both captions trapped
 // between the same pair of wires. Only move complete, automatic sets.
-func separateGridLinks(g *layoutgraph.Graph, edges []*layoutgraph.Edge, guard *routeWorkGuard) error {
-	if len(edges) < 2 || len(edges) != len(g.Edges) || guard.used >= guard.limit/2 {
+func separateGridLinks(g *layoutgraph.Graph, edges, fixed []*layoutgraph.Edge, labels []geo.Box, guard *routeWorkGuard) error {
+	if len(g.Edges) < 2 || len(edges)+len(fixed) != len(g.Edges) || guard.used >= guard.limit/2 {
 		return nil
 	}
 	p := panelPlan{guard: guard, remaining: min(guard.limit/16, maxRouteStageWorkUnits/16)}
+	// The grid places loops first so it can measure their overhang.
+	// A fixed bar can also coexist with a set of parallel calls. Keep
+	// every reservation intact when routing a partial selection.
+	if len(fixed) > 0 && shortcutInputTooLarge(g) {
+		return nil
+	}
+	pinned := false
+	for _, e := range fixed {
+		if !e.IsLoop() {
+			if !e.From.GridCell || !e.To.GridCell || len(e.Points) != 2 {
+				return nil
+			}
+			pinned = true
+		}
+		if len(e.Points) < 2 || !p.check(len(e.Points)) {
+			return p.err
+		}
+	}
 	type pair struct{ a, b *layoutgraph.Node }
 	sets := make(map[pair]layoutgraph.Edges)
 	var order []pair
+	hasBranches := false
 	for _, e := range edges {
 		if !p.check(1) {
 			return p.err
 		}
 		a, b := e.From, e.To
+		if (len(a.Edges) > 1 || len(b.Edges) > 1) && gridLaneEdge(e) {
+			hasBranches = true
+		}
 		if a == b || !a.GridCell || !b.GridCell || a.Container != b.Container || len(a.Edges) < 2 || len(b.Edges) < 2 {
 			continue
 		}
@@ -57,7 +80,9 @@ func separateGridLinks(g *layoutgraph.Graph, edges []*layoutgraph.Edge, guard *r
 		}
 		sets[k] = append(sets[k], e)
 	}
-	if len(order) == 0 {
+	// Pairwise exchanges are local to small, complete route sets.
+	hasBranches = hasBranches && !shortcutInputTooLarge(g)
+	if len(order) == 0 && !hasBranches {
 		return nil
 	}
 	bounds := layoutgraph.NewRouteBounds()
@@ -78,13 +103,52 @@ func separateGridLinks(g *layoutgraph.Graph, edges []*layoutgraph.Edge, guard *r
 			}
 		}
 	}
+	if len(fixed) > 0 {
+		if !hasBranches && !pinned {
+			return nil
+		}
+		if !p.check(len(labels)) {
+			return p.err
+		}
+		for _, box := range labels {
+			p.add(box, nil)
+		}
+		for _, e := range fixed {
+			for i := 1; i < len(e.Points); i++ {
+				p.add(gridStrip(e.Points[i-1], e.Points[i], fanMarkerPitch/2), nil)
+			}
+		}
+		if pinned {
+			// Only replace facing lanes on shaped cells. Neither the bar
+			// nor another approach may move in this pass.
+			for _, k := range order {
+				if !p.check(len(sets[k])) {
+					return p.err
+				}
+				if !parallelFace(k.a) || !parallelFace(k.b) {
+					p.separate(k.a, k.b, sets[k], true)
+				}
+			}
+		} else {
+			p.separateGridTips(g)
+		}
+		return p.err
+	}
+	// The parallel pass appends temporary strips to keep its own sets
+	// apart. For final spacing, check against the current routes.
+	bodies, blocks := len(p.obstacles), len(p.blocks)
 	for _, k := range order {
 		if !p.check(len(sets[k])) {
 			return p.err
 		}
 		if !p.turnGridLinks(k.a, k.b, sets[k], bounds) {
-			p.separate(k.a, k.b, sets[k])
+			p.separate(k.a, k.b, sets[k], false)
 		}
+	}
+	if hasBranches {
+		p.untangleGridTurns(g)
+		p.obstacles, p.blocks = p.obstacles[:bodies], p.blocks[:blocks]
+		p.separateGridTips(g)
 	}
 	return p.err
 }
@@ -94,56 +158,146 @@ func parallelFace(n *layoutgraph.Node) bool {
 		(ordinaryRectangle(n) || n.ShapeType() == shape.CYLINDER_TYPE || n.ShapeType() == shape.QUEUE_TYPE)
 }
 
-func (p *panelPlan) separate(a, b *layoutgraph.Node, edges layoutgraph.Edges) {
+func gridCaptionExtent(e *layoutgraph.Edge, horizontal bool) float64 {
+	if e.Label == nil {
+		return 0
+	}
+	if horizontal {
+		return e.Label.Height
+	}
+	return e.Label.Width
+}
+
+// separate commits the whole set together. A failed attempt leaves the
+// existing routes intact so the caller can fall back to a general search.
+func (p *panelPlan) separate(a, b *layoutgraph.Node, edges layoutgraph.Edges, pinned bool) bool {
 	n := len(edges)
-	if n < 2 || n > maxParallelGridLinks || !parallelFace(a) || !parallelFace(b) {
-		return
+	if n < 2 || n > maxParallelGridLinks || a.Is3D || b.Is3D || a.IsMultiple || b.IsMultiple ||
+		a.HasIconDecoration() || b.HasIconDecoration() {
+		return false
 	}
 	dx, dy := panelSeparation(a, b)
 	h := dx > 0
 	if h == (dy > 0) {
-		return
+		return false
 	}
 	u, v := panelFaces(a, b, h, channelCoordinate(a.TopLeft, h) < channelCoordinate(b.TopLeft, h))
 	lo, hi := corridorSideRange(a, !h)
 	l, r := corridorSideRange(b, !h)
 	lo, hi = max(lo, l), min(hi, r)
-	if hi-lo < fanMarkerPitch*float64(n) {
-		return
+	pitch := fanMarkerPitch
+	var caption float64
+	for _, e := range edges {
+		caption = max(caption, gridCaptionExtent(e, h))
+		if !straightGridLink(e) {
+			return false
+		}
+		_, _, minPitch := e.GridLinkSize()
+		pitch = max(pitch, minPitch)
+	}
+	isolated := len(a.Edges) == n && len(b.Edges) == n
+	if isolated && n >= 3 && pitch == fanMarkerPitch && hi-lo+0.01 < gridspacing.Face(h, n, pitch, caption) {
+		if p.wrapParallel(a, b, edges, h, u, v, lo, hi, caption) {
+			return true
+		}
+	}
+	if hi-lo < pitch*float64(n) {
+		return false
 	}
 
 	// A turn entering from an adjacent row can use the end of the
 	// face. Defer moving it until every straight run has been checked.
 	turns, first, last := p.gridApproaches(edges[0], h, u, v, lo, hi)
-	span := last - first
-	if span < fanMarkerPitch*float64(n) {
-		return
+	if pinned && len(turns) > 0 {
+		return false
 	}
+	first, last = gridLinkRange(edges, h, lo, hi, first, last)
+	span := last - first
+	if span < pitch*float64(n) {
+		return false
+	}
+	// The border tracer rounds each intersection to a pixel. Pick a
+	// single coordinate first, so tracing the opposite end cannot tilt a
+	// straight line. Keep shared rectangular and barrel ports in place.
+	snap := (isolated || !parallelFace(a) || !parallelFace(b)) && (!ordinaryRectangle(a) || !ordinaryRectangle(b))
 	var paths [maxParallelGridLinks][]*geo.Point
 	for j, e := range edges {
-		if !automaticGridLink(e) || !canDetourGridEdge(e) {
-			return
+		pos := gridLane(first, last, h, j, n, pitch)
+		if snap {
+			pos = math.Round(pos)
 		}
-		pos := gridLane(first, last, h, j, n)
-		start, end := panelXY(u, pos, h), panelXY(v, pos, h)
-		if e.From == b {
-			start, end = end, start
+		// Give the outside text room to face an incoming turn.
+		if !h && n == 2 && e.Label != nil && pitch == fanMarkerPitch {
+			pad := e.Label.Width/2 + label.PADDING
+			if span >= 3*pad {
+				if j == 0 && first > lo {
+					pos = max(pos, first+pad)
+				}
+				if j == 1 && last < hi {
+					pos = min(pos, last-pad)
+				}
+			}
 		}
-		paths[j] = []*geo.Point{start, end}
-		if !gridEndsFit(e, paths[j]) || !p.clear(e, paths[j]) {
-			return
+		paths[j] = gridStraight(u, v, pos, h, e.From == b)
+		if !gridEndsFit(e, paths[j]) || !p.clearLanes(e, paths[j], pitch) {
+			return false
 		}
 	}
 	for _, t := range turns {
 		if channelCoordinate(t.port, !h) != t.at {
 			*t.port = *atCorridorCoordinate(t.port, !h, t.at)
-			*t.bend = *atCorridorCoordinate(t.bend, !h, t.at)
+			if len(t.edge.Points) > 2 {
+				*t.bend = *atCorridorCoordinate(t.bend, !h, t.at)
+			}
 		}
 	}
 	for j, e := range edges {
 		e.Points = paths[j]
-		p.add(panelStrip(paths[j][0], paths[j][1]), nil)
+		p.add(gridStrip(paths[j][0], paths[j][1], pitch), nil)
 	}
+	return true
+}
+
+// Use spare space on busy faces to leave the turning connections
+// clear of the outside captions. Preserve the pitch of the staggered
+// interior labels, even when the two ends have different neighbors.
+func gridLinkRange(edges layoutgraph.Edges, h bool, lo, hi, first, last float64) (float64, float64) {
+	if len(edges) < 3 {
+		return first, last
+	}
+	n := float64(len(edges))
+	const extra = fanMarkerPitch/2 - label.PADDING
+	if last-first >= fanMarkerPitch*n+2*extra && (last-first)/(2*n) < fanMarkerPitch-label.PADDING {
+		if first > lo {
+			first += extra
+		}
+		if last < hi {
+			last -= extra
+		}
+	}
+	link := edges[0]
+	if h || len(link.From.Edges) <= len(edges) && len(link.To.Edges) <= len(edges) {
+		return first, last
+	}
+	pitch := float64(fanMarkerPitch)
+	for _, e := range edges {
+		if e.Label != nil {
+			pitch = max(pitch, e.Label.Width/2+label.PADDING)
+		}
+	}
+	// gridLane already provides the corner inset at both ends.
+	half := min(pitch, (last-first-pitch*(n-1))/2) - parallelInset
+	if half <= 0 {
+		return first, last
+	}
+	left := half
+	if first > lo && last == hi {
+		left = min(pitch-parallelInset, 2*half)
+	}
+	if first == lo && last < hi {
+		left = max(0, 2*half-(pitch-parallelInset))
+	}
+	return first + left, last - (2*half - left)
 }
 
 type gridApproach struct {
@@ -172,15 +326,22 @@ func (p *panelPlan) gridApproaches(link *layoutgraph.Edge, h bool, u, v, lo, hi 
 			}
 			port, bend := e.Points[i], e.Points[i+d]
 			x, y := channelCoordinate(port, h), channelCoordinate(port, !h)
-			if x == channelCoordinate(bend, h) || x < min(u, v)-fanMarkerPitch/2 || x > max(u, v)+fanMarkerPitch/2 || y < lo || y > hi {
+			// At a sloping side the port can lie well behind the box
+			// boundary. Test the entire approach against the gap.
+			across := channelCoordinate(bend, h)
+			start, end := x, x
+			if !parallelFace(cell) {
+				start, end = min(x, across), max(x, across)
+			}
+			if x == across || end < min(u, v)-fanMarkerPitch/2 || start > max(u, v)+fanMarkerPitch/2 || y < lo || y > hi {
 				continue
 			}
 			if len(turns) == 4 {
 				return nil, 0, 0
 			}
 			t := gridApproach{edge: e, port: port, bend: bend, at: y, low: y <= (lo+hi)/2}
-			// Only shorten an existing perpendicular run. Sliding a
-			// diagonal, a fixed terminal or the far end is unsafe.
+			// Shorten an existing perpendicular run. A single direct
+			// approach can also pivot around its fixed far end below.
 			if len(e.Points) >= 4 && channelCoordinate(bend, !h) == y && canDetourGridEdge(e) && automaticGridLink(e) {
 				next := e.Points[i+2*d]
 				z := channelCoordinate(next, !h)
@@ -191,6 +352,26 @@ func (p *panelPlan) gridApproaches(link *layoutgraph.Edge, h bool, u, v, lo, hi 
 			turns = append(turns, t)
 		}
 	}
+	if len(turns) == 1 && len(turns[0].edge.Points) == 2 {
+		t := &turns[0]
+		e := t.edge
+		z := channelCoordinate(t.bend, !h)
+		if (z <= lo || z >= hi) && canDetourGridEdge(e) && automaticGridLink(e) && ordinaryRectangle(e.From) && ordinaryRectangle(e.To) {
+			at := min(t.at, lo+fanMarkerPitch)
+			if z >= hi {
+				at = max(t.at, hi-fanMarkerPitch)
+			}
+			a, b := atCorridorCoordinate(t.port, !h, at), t.bend
+			if t.port != e.Points[0] {
+				a, b = b, a
+			}
+			if at == t.at || p.clear(e, []*geo.Point{a, b}) &&
+				!shallowGridArrow(e, e.SourceArrowhead, e.From, a, b) && !shallowGridArrow(e, e.TargetArrowhead, e.To, b, a) {
+				t.at, t.low = at, z <= lo
+			}
+		}
+	}
+
 	// Preserve port order within each approach, starting at the outside.
 	for i := range turns {
 		for j := i + 1; j < len(turns); j++ {
@@ -206,7 +387,13 @@ func (p *panelPlan) gridApproaches(link *layoutgraph.Edge, h bool, u, v, lo, hi 
 				at = max(t.at, last-parallelInset)
 			}
 			if at != t.at {
-				if !p.clear(t.edge, []*geo.Point{atCorridorCoordinate(t.port, !h, at), atCorridorCoordinate(t.bend, !h, at)}) {
+				// A short approach to a sloped outline can end inside
+				// its box. Keep the corner inset clear up to that port.
+				pitch := float64(fanMarkerPitch)
+				if !parallelFace(link.From) || !parallelFace(link.To) {
+					pitch = parallelInset
+				}
+				if !p.clearLanes(t.edge, []*geo.Point{atCorridorCoordinate(t.port, !h, at), atCorridorCoordinate(t.bend, !h, at)}, pitch) {
 					return nil, 0, 0
 				}
 				t.at = at
@@ -334,14 +521,117 @@ func (p *panelPlan) diagonalLinks(a, b *layoutgraph.Node, edges layoutgraph.Edge
 	return p.applyGridTurns(edges, paths[:len(edges)])
 }
 
+// When a fitted cell is too small for all the captions, keep two
+// straight links and wrap up to two more around each side. This only
+// applies to an isolated pair. Commit the paths together after checking
+// every leg against the fixed obstacles.
+func (p *panelPlan) wrapParallel(a, b *layoutgraph.Node, edges layoutgraph.Edges, h bool, u, v, lo, hi, caption float64) bool {
+	const direct = 2
+	if hi-lo < direct*fanMarkerPitch || math.Abs(v-u) < fanMarkerPitch {
+		return false
+	}
+	x, y := channelCoordinate(a.Center(), h), channelCoordinate(b.Center(), h)
+	a0, a1 := corridorSideRange(a, !h)
+	b0, b1 := corridorSideRange(b, !h)
+	// A callout tail is much narrower than the body. Keep both short
+	// links on the body, accounting for a package tab opposite the tail.
+	if h && (a.ShapeType() == shape.CALLOUT_TYPE || b.ShapeType() == shape.CALLOUT_TYPE) {
+		for _, node := range []*layoutgraph.Node{a, b} {
+			switch node.ShapeType() {
+			case shape.PACKAGE_TYPE:
+				lo = max(lo, node.Shape.GetInnerBox().TopLeft.Y)
+			case shape.CALLOUT_TYPE:
+				hi = min(hi, node.TopLeft.Y+node.Shape.GetInnerBox().Height)
+			}
+		}
+		if hi-lo < fanMarkerPitch {
+			return false
+		}
+	} else if !h {
+		if a.ShapeType() == shape.CALLOUT_TYPE {
+			x = a.TopLeft.Y + a.Shape.GetInnerBox().Height/2
+		}
+		if b.ShapeType() == shape.CALLOUT_TYPE {
+			y = b.TopLeft.Y + b.Shape.GetInnerBox().Height/2
+		}
+	}
+	pitch := max(2*parallelInset, caption+parallelInset)
+	if h {
+		pitch = max(2*parallelInset, caption+14)
+	}
+	var paths [maxParallelGridLinks][]*geo.Point
+	for i, e := range edges {
+		if !automaticGridLink(e) {
+			return false
+		}
+		if i < direct {
+			pos := gridLane(lo, hi, h, i, direct, fanMarkerPitch)
+			if hi-lo < 3*fanMarkerPitch {
+				pad := max(1., min(label.PADDING, (hi-lo-fanMarkerPitch)/2))
+				pos = hi - pad - float64(1-i)*min(fanMarkerPitch, hi-lo-2*pad)
+			}
+			if !ordinaryRectangle(a) || !ordinaryRectangle(b) {
+				pos = math.Round(pos)
+			}
+			paths[i] = gridStraight(u, v, pos, h, e.From == b)
+			continue
+		}
+		j := i - direct
+		dir, from, to := -1., a0, b0
+		if j%2 == 1 {
+			dir, from, to = 1, a1, b1
+		}
+		// On each side the outer turn must use the outer ports.
+		offset := 0.
+		if j >= 2 || i+2 < len(edges) {
+			if min(math.Abs(x-u), math.Abs(y-v)) < fanMarkerPitch {
+				return false
+			}
+			offset = math.Copysign(fanMarkerPitch/2, y-x)
+			if j >= 2 {
+				offset = -offset
+			}
+		}
+		at := dir * (max(from*dir, to*dir) + float64(1+j/2)*pitch)
+		paths[i] = gridTurn(a, e, h, math.Round(x+offset), from, math.Round(y-offset), to, at)
+	}
+	return p.applyGridTurns(edges, paths[:len(edges)])
+}
+
+// Keep the points of a straight run or a turn in one allocation.
+func gridStraight(u, v, pos float64, h, reverse bool) []*geo.Point {
+	if reverse {
+		u, v = v, u
+	}
+	path := [2]geo.Point{{X: u, Y: pos}, {X: v, Y: pos}}
+	if !h {
+		for i := range path {
+			path[i].X, path[i].Y = path[i].Y, path[i].X
+		}
+	}
+	return []*geo.Point{&path[0], &path[1]}
+}
+
 func gridTurn(a *layoutgraph.Node, e *layoutgraph.Edge, h bool, x, u, y, v, at float64) []*geo.Point {
 	if e.From != a {
 		x, u, y, v = y, v, x, u
 	}
-	return []*geo.Point{panelXY(x, u, h), panelXY(x, at, h), panelXY(y, at, h), panelXY(y, v, h)}
+	path := [4]geo.Point{{X: x, Y: u}, {X: x, Y: at}, {X: y, Y: at}, {X: y, Y: v}}
+	if !h {
+		for i := range path {
+			path[i].X, path[i].Y = path[i].Y, path[i].X
+		}
+	}
+	return []*geo.Point{&path[0], &path[1], &path[2], &path[3]}
 }
 
 func (p *panelPlan) applyGridTurns(edges layoutgraph.Edges, paths [][]*geo.Point) bool {
+	// A pair taking the only lane between two other connections
+	// can hide an arrow. Preserve a clear set of existing ports.
+	// Larger sets still need coordinated spacing for all their captions.
+	if len(edges) == 2 && p.retainGridTurns(edges, paths) {
+		return false
+	}
 	for i, e := range edges {
 		if !gridEndsFit(e, paths[i]) || !p.clear(e, paths[i]) {
 			return false
@@ -354,4 +644,45 @@ func (p *panelPlan) applyGridTurns(edges layoutgraph.Edges, paths [][]*geo.Point
 		}
 	}
 	return true
+}
+
+func (p *panelPlan) retainGridTurns(edges layoutgraph.Edges, paths [][]*geo.Point) bool {
+	if len(edges[0].From.Edges) <= 3 && len(edges[0].To.Edges) <= 3 {
+		return false
+	}
+	claim := false
+	for i, e := range edges {
+		if len(e.Points) < 2 || !gridEndsFit(e, e.Points) {
+			return false
+		}
+		for _, n := range [...]*layoutgraph.Node{e.From, e.To} {
+			if !e.HasArrowTo(n) {
+				continue
+			}
+			curr, _ := fanEndpoint(e, n)
+			_, height := e.MarkerSize(e.ArrowheadTo(n))
+			half := height / 2
+			if hit, _ := p.gridTipConflict(n, e, curr, half); hit != nil {
+				return false
+			}
+			if claim || len(n.Edges) <= len(edges)+1 {
+				continue
+			}
+			tip, _ := routeEndpoint(paths[i], e.From == n)
+			if !p.check(len(n.Edges)) {
+				return false
+			}
+			for _, o := range n.Edges {
+				if o == e || o.IsInvisible || len(o.Points) < 2 || n.Adjacent(e) == n.Adjacent(o) || !o.HasArrowTo(n) {
+					continue
+				}
+				q, _ := fanEndpoint(o, n)
+				if math.Abs(q.X-tip.X)+math.Abs(q.Y-tip.Y) < half {
+					claim = true
+					break
+				}
+			}
+		}
+	}
+	return claim
 }
