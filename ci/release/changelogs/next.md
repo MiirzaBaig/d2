@@ -11,15 +11,23 @@
 - **Tooltips on touch screens and keyboards.** A shape's tooltip icon can now be tapped or reached with Tab to show the tooltip, and it closes when you tap elsewhere or move focus away. Hovering still shows it as before. The box stays inside the diagram, and long lines wrap to fit. [#897](https://github.com/d2lang/d2/issues/897)
 - **Hollow arrowheads.** `circle`, `diamond`, `box`, unfilled `triangle`, `cf-one` and `cf-many` arrowheads are now see-through instead of painted with the diagram background, so they no longer leave a patch on a filled container or shape. [#635](https://github.com/d2lang/d2/issues/635)
 
+- TALA uses less memory to route dense diagrams. It skips distant shapes when testing routes and reuses crossing counts when a group moves together. [#3309](https://github.com/d2lang/d2/issues/3309)
+
 #### Bugfixes ⛑️
+
+- **Connection selectors.** Pass `edge.SourceID()` and `board.BoardPath()` to `d2oracle.GetEdge` and editing functions. A render ID from `AbsID()` can select a different connection after `null` or `suspend`, or omit a column or class member. `Create` and arrow changes through `Rename` now return the actual source selector. Reconnecting a wire keeps indexed styles with their original connections.
 
 - Imports: `near` keys of a shape imported into another shape (`a: @b`, `a: {...@b}`) now keep pointing at the right shape. Fixes [#1744](https://github.com/d2lang/d2/issues/1744).
 
-- **Annotation line breaks.** A `\n` in an annotation string starts a new line, the same way `<br/>` does. A Markdown block keeps the line breaks it was written with. [#3199](https://github.com/d2lang/d2/issues/3199)
+- **Line breaks in annotations and positioned tooltips.** Use `\n` in a string to start a new line, just like `<br/>`. Markdown blocks keep their usual line wrapping. [#3199](https://github.com/d2lang/d2/issues/3199)
+- **Unicode labels.** Cyrillic and Greek labels use the width of each character in your chosen font. [#3489](https://github.com/d2lang/d2/issues/3489)
 - **Animated crow's feet.** `style.animated: true` keeps the moving dashes on the shaft, including a sketched crow's foot. The circle, bar, and claws stay solid, and the animation starts after the arrowhead instead of running through it. [#653](https://github.com/d2lang/d2/issues/653)
+- **Crow’s feet in PNG.** The lines of a crow’s foot now stop at the shape border, just as they do in SVG.
 
 <a name="d2js"></a>
 
 #### D2.js 0.5.1
+
+- `compile()` exposes `diagram.boardPath` and `connection.sourceID` for source edits. `connection.id` still identifies the rendered wire.
 
 - Use `await using` to dispose of a D2.js worker automatically when its scope exits. [#3313](https://github.com/d2lang/d2/issues/3313)

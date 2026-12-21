@@ -292,6 +292,7 @@ func (c *compiler) compileBoard(g *d2graph.Graph, ir *d2ir.Map, base *d2graph.Gr
 		return g
 	}
 	c.compileSequenceDiagrams(g, base)
+	c.compileTooltipBreaks(g)
 	// Width on a cross depends on whether its endpoint is a lifetime event.
 	if c.authored != nil {
 		for _, edge := range g.Edges {
@@ -412,6 +413,7 @@ func (c *compiler) compileLegend(g *d2graph.Graph, m *d2ir.Map) {
 
 	before := c.errorCount
 	c.compileMap(legendGraph.Root, legendField.Map())
+	c.compileTooltipBreaks(legendGraph)
 	if c.stopped() {
 		return
 	}
@@ -506,8 +508,8 @@ func (c *compiler) compileBoardsField(g *d2graph.Graph, ir *d2ir.Map, fieldName 
 			return
 		}
 		g2.AST = ast
-		if g.BaseAST != nil {
-			g2.BaseAST = findFieldAST(g.BaseAST, f)
+		if root := g.RootBoard(); root.BaseAST != nil {
+			g2.BaseAST = findFieldAST(root.BaseAST, f)
 		}
 		if _, authored := c.warningBoards[g]; authored {
 			c.warningBoards[g2] = m
@@ -549,17 +551,13 @@ func (c *compiler) compileBoardsField(g *d2graph.Graph, ir *d2ir.Map, fieldName 
 }
 
 func findFieldAST(ast *d2ast.Map, f *d2ir.Field) *d2ast.Map {
+	// The parent board need not have its own map. For example, the first
+	// declaration can be layers.page.steps.detail: {a -> b}.
 	var path []d2ast.String
-	curr := f
-	for {
-		path = append([]d2ast.String{curr.Name}, path...)
-		boardKind := d2ir.NodeBoardKind(curr)
-		if boardKind == "" {
-			break
-		}
-		curr = d2ir.ParentField(curr)
+	for curr := f; curr != nil && !curr.Root(); curr = d2ir.ParentField(curr) {
+		path = append(path, curr.Name)
 	}
-
+	slices.Reverse(path)
 	return _findFieldAST(ast, path)
 }
 
@@ -568,16 +566,18 @@ func _findFieldAST(ast *d2ast.Map, path []d2ast.String) *d2ast.Map {
 		return ast
 	}
 
-	head := path[0]
-	remainingPath := path[1:]
-
 	for i := range ast.Nodes {
-		if ast.Nodes[i].MapKey == nil || ast.Nodes[i].MapKey.Key == nil || len(ast.Nodes[i].MapKey.Key.Path) != 1 {
+		mk := ast.Nodes[i].MapKey
+		if mk == nil || mk.Key == nil || len(mk.Edges) != 0 || len(mk.Key.Path) == 0 || len(mk.Key.Path) > len(path) {
 			continue
 		}
-
-		head2 := ast.Nodes[i].MapKey.Key.Path[0].Unbox()
-		if strings.EqualFold(head.ScalarString(), head2.ScalarString()) && d2ast.Keyword(head) == d2ast.Keyword(head2) {
+		// A board can be declared as either steps: {next: {...}}
+		// or steps.next: {...}. Both point at the same editable body.
+		n := len(mk.Key.Path)
+		if slices.EqualFunc(path[:n], mk.Key.Path, func(want d2ast.String, got *d2ast.StringBox) bool {
+			name := got.Unbox()
+			return strings.EqualFold(want.ScalarString(), name.ScalarString()) && d2ast.Keyword(want) == d2ast.Keyword(name)
+		}) {
 			if ast.Nodes[i].MapKey.Value.Map == nil {
 				ast.Nodes[i].MapKey.Value.Map = &d2ast.Map{
 					Range: d2ast.MakeRange(",1:0:0-1:0:0"),
@@ -595,7 +595,7 @@ func _findFieldAST(ast *d2ast.Map, path []d2ast.String) *d2ast.Map {
 				}
 			}
 
-			if result := _findFieldAST(ast.Nodes[i].MapKey.Value.Map, remainingPath); result != nil {
+			if result := _findFieldAST(mk.Value.Map, path[n:]); result != nil {
 				return result
 			}
 		}
@@ -633,6 +633,7 @@ type compiler struct {
 	replacements        map[d2ast.Range]d2ast.Range // the later assignment for an overwritten-style warning
 	validBoardLinks     map[*d2ast.Key]bool
 	boardLinkSources    map[*d2graph.Scalar]string
+	tooltipBreaks       map[*d2graph.Scalar]bool
 	activeClassMaps     map[*d2ir.Map]struct{}
 	classMapsByRoot     map[*d2ir.Map]map[string]*d2ir.Map
 	boardRoot           *d2ir.Map
@@ -1240,6 +1241,23 @@ func (c *compiler) hasExplicitLabel(attrs *d2graph.Attributes) bool {
 	return ok
 }
 
+// Only positioned tooltips render Markdown. Wait until classes and shared
+// sequence notes have supplied both the text and its final position. Hover
+// tooltips need the original plain text, including for their aria-label.
+func (c *compiler) compileTooltipBreaks(g *d2graph.Graph) {
+	if len(c.tooltipBreaks) == 0 {
+		return
+	}
+	for _, obj := range g.Objects {
+		if c.stopped() {
+			return
+		}
+		if obj.TooltipPosition != nil && c.tooltipBreaks[obj.Tooltip] {
+			obj.Tooltip.Value = textmeasure.HardBreakSoftLines(obj.Tooltip.Value)
+		}
+	}
+}
+
 func (c *compiler) compilePosition(attrs *d2graph.Attributes, f *d2ir.Field, obj *d2graph.Object) {
 	if c.stopped() {
 		return
@@ -1499,6 +1517,12 @@ func (c *compiler) compileReserved(attrs *d2graph.Attributes, f *d2ir.Field, obj
 		attrs.Tooltip = &d2graph.Scalar{}
 		attrs.Tooltip.Value = scalar.ScalarString()
 		attrs.Tooltip.MapKey = f.PrimarySourceKey()
+		if _, block := scalar.(*d2ast.BlockString); !block && strings.ContainsAny(attrs.Tooltip.Value, "\r\n") {
+			if c.tooltipBreaks == nil {
+				c.tooltipBreaks = make(map[*d2graph.Scalar]bool)
+			}
+			c.tooltipBreaks[attrs.Tooltip] = true
+		}
 
 		rendered, err := textmeasure.RenderMarkdown(scalar.ScalarString())
 		if err != nil {
@@ -1797,9 +1821,9 @@ func (c *compiler) compileEdge(obj *d2graph.Object, e *d2ir.Edge) {
 	if edge == nil {
 		return
 	}
-	if c.connections != nil && e.SequenceKey == nil {
-		keepMemberAddress(obj, e.ID, edge)
-		if !edge.IsBranch() {
+	if e.SequenceKey == nil {
+		keepSourceAddress(obj, e, edge, c.connections != nil)
+		if c.connections != nil && !edge.IsBranch() {
 			c.registerConnection(obj, e.ID, edge)
 		}
 	}
