@@ -20,6 +20,8 @@
 
 #### Bugfixes ⛑️
 
+- **SVG accessibility.** The title now names the image and the description is available separately. A lone title, description or tooltip label no longer doubles as both the name and description in Chromium.
+
 - **Rounded images.** SVG clip paths now end at the close command so strict path readers can import them.
 
 - **Animated sketches.** Reused shapes and arrows keep their colors and rounded strokes in browsers that isolate styles inside SVG `<use>` instances.
@@ -32,6 +34,7 @@
 - **Unicode labels.** Cyrillic and Greek labels use the width of each character in your chosen font. [#3489](https://github.com/d2lang/d2/issues/3489)
 - **Animated crow's feet.** `style.animated: true` keeps the moving dashes on the shaft, including a sketched crow's foot. The circle, bar, and claws stay solid, and the animation starts after the arrowhead instead of running through it. [#653](https://github.com/d2lang/d2/issues/653)
 - **Crow’s feet in PNG.** The lines of a crow’s foot now stop at the shape border, just as they do in SVG.
+- **Multi-board output without an extension.** `d2 input.d2 out` for a diagram with layers, scenarios or steps now writes `out/index`, `out/<board>` and so on, the same SVG default as a single board. It used to leave every file under its temporary staging name, such as `index.d2-board-output-123`. [#3509](https://github.com/d2lang/d2/pull/3509)
 
 <a name="d2js"></a>
 
