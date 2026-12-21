@@ -72,6 +72,7 @@ type edgeScratch struct {
 	sweepOn    bool
 	sweepMover *layoutgraph.Node
 	sweepEdges []sweepEdgeObstacles
+	projection sweepProjection
 	// Early exit (see NodeEdgeLengthScorer.ScoreUnlessAbove).
 	exitOn                bool
 	exitOffset, exitBound float64
@@ -86,7 +87,6 @@ type edgeScratch struct {
 // for obstacles that cannot move during the sweep.
 type sweepObstacle struct {
 	node                         *layoutgraph.Node
-	x, y, right, bottom          float64
 	bLeft, bTop, bRight, bBottom float64
 	finite                       bool
 	moving                       bool
@@ -125,18 +125,19 @@ func (s *edgeScratch) sweepObstacles(edge, edges int, nodeReplacement, adjacentN
 		return entry.obstacles
 	}
 	obstacles := entry.obstacles[:0]
+	// A pair of distinct roots cannot be ancestors of one another.
+	// Most obstacles in a flat diagram are roots, as are both endpoints.
+	rootEndpoints := nodeReplacement.AncestryParent() == nil && adjacentNodeReplacement.AncestryParent() == nil
 	for _, obstructions := range s.obstructionSets {
 		for _, obstruction := range obstructions {
 			if obstruction == nil {
 				continue
 			}
-			if nodeReplacement.IsDescendantOf(obstruction) || adjacentNodeReplacement.IsDescendantOf(obstruction) {
+			if obstruction.Graph != nodeReplacement.Graph || obstruction == nodeReplacement || obstruction == adjacentNodeReplacement {
 				continue
 			}
-			if obstruction.Graph != nodeReplacement.Graph {
-				continue
-			}
-			if obstruction == nodeReplacement || obstruction == adjacentNodeReplacement {
+			root := obstruction.AncestryParent() == nil
+			if !rootEndpoints && (nodeReplacement.IsDescendantOf(obstruction) || adjacentNodeReplacement.IsDescendantOf(obstruction)) {
 				continue
 			}
 			if obstruction.IsClusterVessel() {
@@ -144,10 +145,10 @@ func (s *edgeScratch) sweepObstacles(edge, edges int, nodeReplacement, adjacentN
 					continue
 				}
 			}
-			if obstruction.IsDescendantOf(nodeReplacement) || obstruction.IsDescendantOf(adjacentNodeReplacement) {
+			if !root && (obstruction.IsDescendantOf(nodeReplacement) || obstruction.IsDescendantOf(adjacentNodeReplacement)) {
 				continue
 			}
-			moving := obstruction.IsDescendantOf(s.sweepMover)
+			moving := obstruction == s.sweepMover || s.sweepMover == nil || !root && obstruction.IsDescendantOf(s.sweepMover)
 			if !moving && obstruction.TopLeft == nil {
 				continue
 			}
@@ -163,7 +164,6 @@ func (s *edgeScratch) sweepObstacles(edge, edges int, nodeReplacement, adjacentN
 				if bTop > bBottom {
 					bTop, bBottom = bBottom, bTop
 				}
-				obstacle.x, obstacle.y, obstacle.right, obstacle.bottom = x, y, right, bottom
 				obstacle.bLeft, obstacle.bTop, obstacle.bRight, obstacle.bBottom = bLeft, bTop, bRight, bBottom
 				obstacle.finite = (x-x)+(y-y)+(right-right)+(bottom-bottom) == 0
 			}
@@ -248,6 +248,7 @@ func putEdgeScratch(s *edgeScratch) {
 	s.nodeAncestry = releaseNodeChain(s.nodeAncestry)
 	s.adjacentAncestry = releaseNodeChain(s.adjacentAncestry)
 	s.sweepOn, s.sweepMover = false, nil
+	s.projection.reset()
 	s.exitOn = false
 	s.nearsReady = false
 	clear(s.nears)
@@ -589,6 +590,7 @@ func evaluateNodeEdgeLength(p *scoringPoll, node *layoutgraph.Node, options Edge
 	// a sweep keeps the same scratch across several positions.
 	s.turnGraph = node.Graph
 	s.turnReady = false
+	s.projection.positioned = false
 	for i, e := range node.Edges {
 		if err := p.at(i); err != nil {
 			return 0, err
@@ -842,9 +844,24 @@ func evaluateNodeEdgeLength(p *scoringPoll, node *layoutgraph.Node, options Edge
 
 			bestRouteBlocked := false
 			alternateRouteBlocked := !isSemiDiagonal
+			// Root boxes are shared during a whole-graph score. During a
+			// sweep, only unmodified diagonal endpoints use the projection.
+			var boxes []sweepObstacle
+			var candidates obstacleBits
+			if (s.sweepOn || p.roots != nil) && bounds.usable && origNodeRepl == node &&
+				flatObstacle(node) && flatObstacle(origAdjRepl) {
+				if p.roots != nil && p.roots.graph == node.Graph {
+					boxes = p.roots.boxes[:]
+					candidates = p.roots.query(bounds)
+				} else if s.sweepOn && isDiagonal && nodeReplacement == node &&
+					adjacentNodeReplacement == adjacentNode && adjacentNode != node {
+					boxes, candidates.low = s.projection.candidates(i, node, nodeValX, nodeValY, adjValX, adjValY)
+				}
+			}
+
 			// A sweep scorer that already filtered this edge's obstacles does
 			// not need the container sets again (they depend on topology only).
-			if !s.sweepOn || !s.sweepBuilt(i) {
+			if boxes == nil && (!s.sweepOn || !s.sweepBuilt(i)) {
 				clear(s.obstructionSets)
 				s.obstructionSets = s.obstructionSets[:0]
 				s.resetObstructionKeys()
@@ -885,15 +902,28 @@ func evaluateNodeEdgeLength(p *scoringPoll, node *layoutgraph.Node, options Edge
 
 			boundsUsable := bounds.usable
 			boundsLeft, boundsTop, boundsRight, boundsBottom := bounds.left, bounds.top, bounds.right, bounds.bottom
-			if s.sweepOn {
-				obstacles := s.sweepObstacles(i, len(node.Edges), origNodeRepl, origAdjRepl)
-				for k := range obstacles {
-					if k&(scoringCancellationCheckInterval-1) == 0 {
+			indexed := boxes != nil
+			if s.sweepOn || indexed {
+				if !indexed {
+					boxes = s.sweepObstacles(i, len(node.Edges), origNodeRepl, origAdjRepl)
+				}
+				for offset := range boxes {
+					if offset&(scoringCancellationCheckInterval-1) == 0 {
 						if err := p.check(); err != nil {
 							return 0, err
 						}
 					}
-					obstacle := &obstacles[k]
+					k := offset
+					if indexed {
+						k = candidates.next()
+						if k < 0 {
+							break
+						}
+					}
+					obstacle := &boxes[k]
+					if indexed && (obstacle.node == origNodeRepl || obstacle.node == origAdjRepl) {
+						continue
+					}
 					var bLeft, bTop, bRight, bBottom float64
 					if obstacle.moving {
 						obstruction := obstacle.node
@@ -920,10 +950,8 @@ func evaluateNodeEdgeLength(p *scoringPoll, node *layoutgraph.Node, options Edge
 						}
 					} else {
 						if boundsUsable && obstacle.finite &&
-							((obstacle.x < boundsLeft && obstacle.right < boundsLeft) ||
-								(obstacle.x > boundsRight && obstacle.right > boundsRight) ||
-								(obstacle.y < boundsTop && obstacle.bottom < boundsTop) ||
-								(obstacle.y > boundsBottom && obstacle.bottom > boundsBottom)) {
+							(obstacle.bRight < boundsLeft || obstacle.bLeft > boundsRight ||
+								obstacle.bBottom < boundsTop || obstacle.bTop > boundsBottom) {
 							continue
 						}
 						bLeft, bTop, bRight, bBottom = obstacle.bLeft, obstacle.bTop, obstacle.bRight, obstacle.bBottom
@@ -962,7 +990,7 @@ func evaluateNodeEdgeLength(p *scoringPoll, node *layoutgraph.Node, options Edge
 			// obstacle (excludes is not inlinable).
 			var nodeAncestry, adjacentAncestry []*layoutgraph.Node
 			var nodeAncestryOK, adjacentAncestryOK bool
-			if !s.sweepOn {
+			if !s.sweepOn && !indexed {
 				nodeAncestry, nodeAncestryOK = appendScoringAncestry(s.nodeAncestry[:0], origNodeRepl)
 				adjacentAncestry, adjacentAncestryOK = appendScoringAncestry(s.adjacentAncestry[:0], origAdjRepl)
 				s.nodeAncestry, s.adjacentAncestry = nodeAncestry, adjacentAncestry
@@ -971,7 +999,7 @@ func evaluateNodeEdgeLength(p *scoringPoll, node *layoutgraph.Node, options Edge
 			// one that blocks both routes); an EdgeLengthSession records it.
 			reached := 0
 			for obstructionSetIndex, obstructions := range s.obstructionSets {
-				if s.sweepOn {
+				if s.sweepOn || indexed {
 					break
 				}
 				if err := p.at(obstructionSetIndex); err != nil {
