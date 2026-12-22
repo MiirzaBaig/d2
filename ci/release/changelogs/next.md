@@ -1,3 +1,5 @@
+Try D2 in your browser with a [release flowchart](https://d2lang.com/examples/release-flowchart/), a [checkout sequence](https://d2lang.com/examples/checkout-sequence/) or a [database schema](https://d2lang.com/examples/orders-erd/).
+
 #### Breaking Changes
 
 - **TALA only.** TALA is now the only built-in layout engine across the CLI, Go and D2.js. Dagre and ELK have been removed, along with Dagre's spacing controls, the `--elk-*` flags and the deprecated `getELKGraph` D2.js export. Diagrams using the old default may change shape. `d2 fmt` rewrites `vars.d2-config.layout-engine: dagre` or `elk` to `tala`.
@@ -19,6 +21,8 @@
 - TALA uses less memory to route dense diagrams. It skips distant shapes when testing routes and reuses crossing counts when a group moves together. [#3309](https://github.com/d2lang/d2/issues/3309)
 
 #### Bugfixes ⛑️
+
+- **TALA flowcharts.** TALA no longer groups the outcomes of a decision on one side of a diamond when each connection can use its own corner. This avoids unnecessary bends at forks and joins.
 
 - **SVG accessibility.** The title now names the image and the description is available separately. A lone title, description or tooltip label no longer doubles as both the name and description in Chromium.
 
