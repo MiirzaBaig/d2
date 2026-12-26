@@ -191,6 +191,54 @@ type ThemeOverrides struct {
 	AB5 *string `json:"ab5"`
 }
 
+// Set stores value under a theme code such as "B1", in any case. It returns
+// false for an unknown code.
+func (o *ThemeOverrides) Set(code, value string) bool {
+	var field **string
+	switch strings.ToUpper(code) {
+	case "N1":
+		field = &o.N1
+	case "N2":
+		field = &o.N2
+	case "N3":
+		field = &o.N3
+	case "N4":
+		field = &o.N4
+	case "N5":
+		field = &o.N5
+	case "N6":
+		field = &o.N6
+	case "N7":
+		field = &o.N7
+	case "B1":
+		field = &o.B1
+	case "B2":
+		field = &o.B2
+	case "B3":
+		field = &o.B3
+	case "B4":
+		field = &o.B4
+	case "B5":
+		field = &o.B5
+	case "B6":
+		field = &o.B6
+	case "AA2":
+		field = &o.AA2
+	case "AA4":
+		field = &o.AA4
+	case "AA5":
+		field = &o.AA5
+	case "AB4":
+		field = &o.AB4
+	case "AB5":
+		field = &o.AB5
+	default:
+		return false
+	}
+	*field = &value
+	return true
+}
+
 // Limits shared by D2 source compilation and callers supplying sampled targets.
 const (
 	MaxTweenDurationMS = 600_000

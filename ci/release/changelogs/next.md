@@ -4,6 +4,8 @@
 
 #### Features 🚀
 
+- **Theme overrides from the CLI.** Apply a palette without editing the diagram: `d2 --theme-overrides brand.json in.d2 out.svg` reads a JSON file such as `{"B1": "#C86830"}`. `--dark-theme-overrides` does the same for dark mode, and `D2_THEME_OVERRIDES` and `D2_DARK_THEME_OVERRIDES` set them from the environment. The file replaces the diagram's matching `theme-overrides` or `dark-theme-overrides` map. [#3253](https://github.com/d2lang/d2/issues/3253)
+
 #### Improvements 🧹
 
 - **Grid syntax.** Flat grid keys are deprecated and will be removed in D2 1.0. Existing diagrams keep their layout and now show a warning.

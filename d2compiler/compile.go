@@ -2957,55 +2957,17 @@ func compileThemeOverrides(m *d2ir.Map) (*d2target.ThemeOverrides, error) {
 	themeOverrides := d2target.ThemeOverrides{}
 
 	err := &d2parser.ParseError{}
-FOR:
 	for _, f := range m.Fields {
 		if f.Primary() == nil {
 			err.Errors = append(err.Errors, d2parser.Errorf(fieldErrorNode(f), "theme override %q needs a color", f.Name.ScalarString()).(d2ast.Error))
 			continue
 		}
 		value := f.Primary().Value.ScalarString()
-		switch strings.ToUpper(f.Name.ScalarString()) {
-		case "N1":
-			themeOverrides.N1 = &value
-		case "N2":
-			themeOverrides.N2 = &value
-		case "N3":
-			themeOverrides.N3 = &value
-		case "N4":
-			themeOverrides.N4 = &value
-		case "N5":
-			themeOverrides.N5 = &value
-		case "N6":
-			themeOverrides.N6 = &value
-		case "N7":
-			themeOverrides.N7 = &value
-		case "B1":
-			themeOverrides.B1 = &value
-		case "B2":
-			themeOverrides.B2 = &value
-		case "B3":
-			themeOverrides.B3 = &value
-		case "B4":
-			themeOverrides.B4 = &value
-		case "B5":
-			themeOverrides.B5 = &value
-		case "B6":
-			themeOverrides.B6 = &value
-		case "AA2":
-			themeOverrides.AA2 = &value
-		case "AA4":
-			themeOverrides.AA4 = &value
-		case "AA5":
-			themeOverrides.AA5 = &value
-		case "AB4":
-			themeOverrides.AB4 = &value
-		case "AB5":
-			themeOverrides.AB5 = &value
-		default:
+		if !themeOverrides.Set(f.Name.ScalarString(), value) {
 			err.Errors = append(err.Errors, d2parser.Errorf(fieldErrorNode(f), `"%s" is not a valid theme code`, f.Name.ScalarString()).(d2ast.Error))
-			continue FOR
+			continue
 		}
-		if !go2.Contains(color.NamedColors, strings.ToLower(value)) && !color.ColorHexRegex.MatchString(value) {
+		if !color.ValidThemeColor(value) {
 			err.Errors = append(err.Errors, d2parser.Errorf(fieldErrorNode(f), `expected "%s" to be a valid named color ("orange") or a hex code ("#f0ff3a")`, f.Name.ScalarString()).(d2ast.Error))
 		}
 	}

@@ -447,6 +447,12 @@ var NamedColors = []string{
 
 var ColorHexRegex = regexp.MustCompile(`^#(([0-9a-fA-F]{2}){3}|([0-9a-fA-F]){3})$`)
 
+// ValidThemeColor reports whether color is a named color or a hex code, the
+// values a theme override accepts.
+func ValidThemeColor(color string) bool {
+	return go2.Contains(NamedColors, strings.ToLower(color)) || ColorHexRegex.MatchString(color)
+}
+
 func ValidColor(color string) bool {
 	if IsGradient(color) {
 		gradient, err := ParseGradient(color)

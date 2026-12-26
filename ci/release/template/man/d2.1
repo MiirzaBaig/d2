@@ -152,6 +152,23 @@ still be applied and this may produce unexpected results. We plan on resolving t
 making style maps in D2 light/dark mode specific. See
 .Lk https://github.com/d2lang/d2/issues/831
 .Ns .
+.It Fl -theme-overrides Ar file.json
+Read theme colors from a JSON file, such as
+.Li {\(dqB1\(dq: \(dq#C86830\(dq} .
+Keys are theme codes such as N1 or AA2.
+Values are named colors or hex codes.
+The file replaces
+.Li vars.d2-config.theme-overrides
+in the diagram
+.Ns .
+.It Fl -dark-theme-overrides Ar file.json
+Like
+.Fl -theme-overrides ,
+for dark mode.
+It replaces
+.Li vars.d2-config.dark-theme-overrides
+and leaves the light colors alone
+.Ns .
 .It Fl s , -sketch Ar false
 Renders the diagram to look like it was sketched by hand
 .Ns .
@@ -573,6 +590,10 @@ See --tala-seeds flag.
 See -t[heme] flag.
 .It Ev D2_DARK_THEME
 See --dark-theme flag.
+.It Ev D2_THEME_OVERRIDES
+See --theme-overrides flag.
+.It Ev D2_DARK_THEME_OVERRIDES
+See --dark-theme-overrides flag.
 .It Ev D2_PAD
 See --pad flag.
 .It Ev D2_SEQUENCE_WIDTH

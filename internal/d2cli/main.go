@@ -135,6 +135,8 @@ func Run(ctx context.Context, ms *xmain.State) (err error) {
 	layoutFlag := ms.Opts.String("D2_LAYOUT", "layout", "l", d2target.DefaultLayoutEngine, `the layout engine used`)
 	themeArg := ms.Opts.String("D2_THEME", "theme", "t", "0", "the diagram theme ID or name (see d2 themes)")
 	darkThemeArg := ms.Opts.String("D2_DARK_THEME", "dark-theme", "", "-1", "the theme ID or name to use when the viewer's browser is in dark mode. When left unset -theme is used for both light and dark mode. Be aware that explicit styles set in D2 code will still be applied and this may produce unexpected results. We plan on resolving this by making style maps in D2 light/dark mode specific. See https://github.com/d2lang/d2/issues/831.")
+	themeOverridesArg := ms.Opts.String("D2_THEME_OVERRIDES", "theme-overrides", "", "", `path to a JSON file of theme colors, such as {"B1": "#C86830"}. Replaces vars.d2-config.theme-overrides.`)
+	darkThemeOverridesArg := ms.Opts.String("D2_DARK_THEME_OVERRIDES", "dark-theme-overrides", "", "", `path to a JSON file of dark theme colors, such as {"B1": "#C86830"}. Replaces vars.d2-config.dark-theme-overrides.`)
 	padFlag, err := ms.Opts.Int64("D2_PAD", "pad", "", d2svg.DEFAULT_PADDING, "pixels padded around the rendered diagram (24 for a standalone or individually targeted sequence-diagram)")
 	if err != nil {
 		return err
@@ -514,11 +516,23 @@ func Run(ctx context.Context, ms *xmain.State) (err error) {
 	if err != nil {
 		return err
 	}
+	themeOverrides, err := readThemeOverrides(ms, "theme-overrides", *themeOverridesArg)
+	if err != nil {
+		return err
+	}
+	darkThemeOverrides, err := readThemeOverrides(ms, "dark-theme-overrides", *darkThemeOverridesArg)
+	if err != nil {
+		return err
+	}
 
 	if !isServe && !outputFormat.supportsDarkTheme() {
 		if darkThemeFlag != nil {
 			ms.Log.Warn.Printf("--dark-theme cannot be used while exporting to another format other than .svg")
 			darkThemeFlag = nil
+		}
+		if darkThemeOverrides != nil {
+			ms.Log.Warn.Printf("--dark-theme-overrides cannot be used while exporting to another format other than .svg")
+			darkThemeOverrides = nil
 		}
 	}
 	renderOpts := d2svg.RenderOpts{
@@ -529,6 +543,8 @@ func Run(ctx context.Context, ms *xmain.State) (err error) {
 		Center:               centerFlag,
 		ThemeID:              themeFlag,
 		DarkThemeID:          darkThemeFlag,
+		ThemeOverrides:       themeOverrides,
+		DarkThemeOverrides:   darkThemeOverrides,
 		Scale:                scaleFlag,
 		NoXMLTag:             noXMLTagFlag,
 		Salt:                 saltFlag,
